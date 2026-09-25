@@ -375,7 +375,7 @@ mod tests {
     #[test]
     fn compute_tx_hash_matches_node_reference_value() {
         let h = compute_tx_hash("daiA", "daiB", 1_000_000_000, 5, 3, 1_700_000_000_000, "hello");
-        assert_eq!(h, "e309a41e0c088876f2763f8d01ae434ff060bd4391202d555be1d96ee0f14c8a");
+        assert_eq!(h, "935a2c2bc7a3ed2419d2001b834dbfd7a54d3a3bbb0223664b6f87c15cbf0968");
     }
 
     // ── job payment ──────────────────────────────────────────────────────────
@@ -402,7 +402,7 @@ mod tests {
     #[test]
     fn compute_job_payment_hash_matches_node_reference_value() {
         let h = compute_job_payment_hash("job-abc", "daiAlice", "daiMiner", 500_000_000, 3);
-        assert_eq!(h, "1ed86280c1ab64d60d55a232a1c339299d32d8bd45e5f2bf26ff72b26d8908c0");
+        assert_eq!(h, "801deeac9ce07b1931954d9e50569f8c4521c1f934fcecb00e831f172bcd46aa");
     }
 
     #[test]

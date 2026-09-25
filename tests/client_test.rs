@@ -2,12 +2,12 @@
 //! Uses wiremock to intercept HTTP calls; no live server required.
 
 use poh_sdk::{
-    AskOptions, BrainPollOptions, ComputeOptions, DAIClient, DAIClientOptions, PollOptions,
+    AskOptions, BrainPollOptions, ChatAttachment, ComputeOptions, DAIClient, DAIClientOptions, EstimateRequest, PollOptions,
     ScanOptions, JobStatusCode, generate_key_pair,
 };
 use serde_json::json;
 use wiremock::{
-    matchers::{method, path, path_regex},
+    matchers::{body_partial_json, method, path, path_regex},
     Mock, MockServer, ResponseTemplate,
 };
 
@@ -693,4 +693,132 @@ async fn register_signing_key_posts_and_succeeds() {
         .await
         .unwrap();
     assert_eq!(res["success"], json!(true));
+}
+
+// ── estimate ──────────────────────────────────────────────────────────────────
+
+fn estimate_body() -> serde_json::Value {
+    json!({
+        "ok": true, "type": "compute", "target": "job", "model": "qwen3-1.7b", "currency": "DAI", "gasPrice": 1,
+        "route": { "mode": "routed-skill", "predicted": true, "reason": "skill:web_search", "skillId": "web_search" },
+        "tokens": {
+            "prompt": { "min": 542, "max": 2042 }, "output": { "min": 1, "max": 512 },
+            "skillCompute": { "min": 10, "max": 1050 }, "total": { "min": 553, "max": 3604 }
+        },
+        "calls": [{ "purpose": "skill-answer", "promptTokens": { "min": 542, "max": 2042 }, "outputTokens": { "min": 1, "max": 512 } }],
+        "breakdown": [{ "id": "skill:web_search", "kind": "skill", "ref": "web_search", "tokens": { "min": 0, "max": 1500 }, "basis": "bounded" }],
+        "fees": {
+            "currency": "DAI",
+            "minimum": { "tokens": 990, "raw": 990, "currency": "DAI", "gate": "/job" },
+            "recommended": { "tokens": 3604, "raw": 3604, "currency": "DAI" }
+        },
+        "outputCap": { "budgetCapApplies": false, "note": "routed pipelines are not capped by the budget" },
+        "warnings": ["routing is predicted"]
+    })
+}
+
+#[tokio::test]
+async fn estimate_posts_job_fields_and_parses_the_result() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/estimate"))
+        .and(body_partial_json(json!({
+            "prompt": "search the web: ai news", "skillId": "web_search", "maxOutputTokens": 200,
+            "attachments": [{ "name": "n.md", "content": "hi" }]
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(estimate_body()))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    // No local_base_url: estimate is read-only and allowed on any node.
+    let dai = client(&server.uri());
+    let est = dai
+        .estimate(
+            EstimateRequest::new("search the web: ai news")
+                .skill_id("web_search")
+                .max_output_tokens(200)
+                .attachments(vec![ChatAttachment::text("n.md", "hi")]),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(est.route.mode, "routed-skill");
+    assert!(est.route.predicted);
+    assert_eq!(est.tokens.total.max, 3604);
+    assert_eq!(est.tokens.skill_compute.min, 10);
+    assert_eq!(est.fees.minimum.raw, Some(990));
+    assert_eq!(est.fees.minimum.gate.as_deref(), Some("/job"));
+    assert_eq!(est.fees.recommended.raw, Some(3604));
+    assert_eq!(est.breakdown[0].basis, "bounded");
+    assert_eq!(est.breakdown[0].reference.as_deref(), Some("web_search"));
+    assert_eq!(est.calls[0].prompt_tokens.max, 2042);
+    assert!(!est.output_cap.budget_cap_applies);
+    assert_eq!(est.warnings, vec!["routing is predicted".to_string()]);
+}
+
+#[tokio::test]
+async fn estimate_defaults_requester_address_to_the_client_wallet() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/estimate"))
+        .and(body_partial_json(json!({ "requesterAddress": "daiWallet", "route": false })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(estimate_body()))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let dai = DAIClient::new(DAIClientOptions::new(server.uri()).wallet_address("daiWallet"));
+    dai.estimate(EstimateRequest::new("x").route(false)).await.unwrap();
+}
+
+#[tokio::test]
+async fn estimate_requires_input_but_allows_a_bare_skill_job() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/estimate"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(estimate_body()))
+        .mount(&server)
+        .await;
+    let dai = client(&server.uri());
+    assert!(matches!(
+        dai.estimate(EstimateRequest::default()).await,
+        Err(poh_sdk::DAIError::InvalidArgument(_))
+    ));
+    assert!(dai.estimate(EstimateRequest::skill_job("web_search")).await.is_ok());
+}
+
+#[tokio::test]
+async fn estimate_reports_unavailable_currency_with_a_dai_fallback() {
+    let server = MockServer::start().await;
+    let mut body = estimate_body();
+    body["currency"] = json!("aiETB");
+    body["fees"] = json!({
+        "currency": "aiETB",
+        "minimum": { "tokens": 990, "currency": "aiETB", "unavailable": true, "message": "no market" },
+        "recommended": { "tokens": 3604, "currency": "aiETB", "unavailable": true, "message": "no market" },
+        "dai": {
+            "minimum": { "tokens": 990, "raw": 990, "currency": "DAI" },
+            "recommended": { "tokens": 3604, "raw": 3604, "currency": "DAI" }
+        }
+    });
+    Mock::given(method("POST")).and(path("/api/estimate"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(body))
+        .mount(&server).await;
+    let est = client(&server.uri()).estimate(EstimateRequest::new("x").currency("aiETB")).await.unwrap();
+    assert!(est.fees.recommended.unavailable);
+    assert_eq!(est.fees.recommended.raw, None);
+    assert_eq!(est.fees.recommended.message.as_deref(), Some("no market"));
+    assert_eq!(est.fees.dai.unwrap().recommended.raw, Some(3604));
+}
+
+#[tokio::test]
+async fn estimate_surfaces_node_errors() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST")).and(path("/api/estimate"))
+        .respond_with(ResponseTemplate::new(422).set_body_json(json!({
+            "error": "Dataset not installed", "code": "dataset_not_installed"
+        })))
+        .mount(&server).await;
+    let err = client(&server.uri()).estimate(EstimateRequest::new("x").dataset("ds/missing")).await.unwrap_err();
+    assert!(err.to_string().contains("Dataset not installed"), "{err}");
 }

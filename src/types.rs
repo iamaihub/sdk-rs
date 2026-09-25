@@ -211,6 +211,215 @@ impl ChatAttachment {
     }
 }
 
+// ── Fee estimation ────────────────────────────────────────────────────────────
+
+/// What to estimate — the same fields a job or chat request carries. Build with
+/// [`EstimateRequest::new`] (a prompt) and the setters; every other field is optional.
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EstimateRequest {
+    /// `"compute"` (default, a paid job), `"chat"` (OpenAI-style `messages`) or `"skill"`.
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// The job prompt (or the question, for a skill job).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    /// OpenAI-style messages for `type: "chat"` (use this OR `prompt`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub messages: Option<Vec<serde_json::Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub history: Option<Vec<serde_json::Value>>,
+    /// Text is inlined and measured; images are not billed by the node.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<Vec<ChatAttachment>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skill_id: Option<String>,
+    /// MCP tool names (`server__tool`) to run in a cascade.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mcp: Option<Vec<String>>,
+    /// An installed Hugging Face dataset id — the rows the job would inject are measured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dataset: Option<String>,
+    /// Fee currency ticker; omit for DAI. Non-DAI fees are quoted off the live P2P book.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub currency: Option<String>,
+    /// Output tokens to reserve (1..4096, default 512). Jobs cap output at 512 regardless.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u32>,
+    /// `Some(false)` skips skill/cascade routing, as on a job.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Defaults to the client's `wallet_address`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requester_address: Option<String>,
+    /// The `/job` payload address, if any (it sets the job fee floor).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+}
+
+impl EstimateRequest {
+    /// Estimate a compute job with this prompt.
+    pub fn new(prompt: impl Into<String>) -> Self {
+        Self { prompt: Some(prompt.into()), ..Default::default() }
+    }
+
+    /// Estimate an OpenAI-style chat request (`type: "chat"`).
+    pub fn chat(messages: Vec<serde_json::Value>) -> Self {
+        Self { kind: Some("chat".into()), messages: Some(messages), ..Default::default() }
+    }
+
+    /// Estimate a skill job (`type: "skill"`); add a question with [`prompt`](Self::prompt).
+    pub fn skill_job(skill_id: impl Into<String>) -> Self {
+        Self { kind: Some("skill".into()), skill_id: Some(skill_id.into()), ..Default::default() }
+    }
+
+    pub fn prompt(mut self, p: impl Into<String>) -> Self { self.prompt = Some(p.into()); self }
+    pub fn history(mut self, h: Vec<serde_json::Value>) -> Self { self.history = Some(h); self }
+    pub fn attachments(mut self, a: Vec<ChatAttachment>) -> Self { self.attachments = Some(a); self }
+    pub fn skill_id(mut self, id: impl Into<String>) -> Self { self.skill_id = Some(id.into()); self }
+    pub fn mcp(mut self, tools: Vec<String>) -> Self { self.mcp = Some(tools); self }
+    pub fn dataset(mut self, id: impl Into<String>) -> Self { self.dataset = Some(id.into()); self }
+    pub fn currency(mut self, c: impl Into<String>) -> Self { self.currency = Some(c.into()); self }
+    pub fn max_output_tokens(mut self, n: u32) -> Self { self.max_output_tokens = Some(n); self }
+    pub fn route(mut self, r: bool) -> Self { self.route = Some(r); self }
+    pub fn model(mut self, m: impl Into<String>) -> Self { self.model = Some(m.into()); self }
+    pub fn requester_address(mut self, a: impl Into<String>) -> Self { self.requester_address = Some(a.into()); self }
+    pub fn address(mut self, a: impl Into<String>) -> Self { self.address = Some(a.into()); self }
+}
+
+/// Inclusive token bounds. `min == max` when the size is measured exactly.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+pub struct TokenRange {
+    #[serde(default)]
+    pub min: u64,
+    #[serde(default)]
+    pub max: u64,
+}
+
+/// One contributor to the prompt, tagged by how well its size is known.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EstimateBreakdownItem {
+    pub id: String,
+    pub kind: String,
+    #[serde(rename = "ref")]
+    pub reference: Option<String>,
+    pub tokens: TokenRange,
+    /// `"measured"` (counted exactly), `"bounded"` (capped by the executing code) or `"assumed"`.
+    pub basis: String,
+    pub note: Option<String>,
+}
+
+/// One model call the pipeline makes.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EstimateCall {
+    pub purpose: String,
+    pub prompt_tokens: TokenRange,
+    pub output_tokens: TokenRange,
+    pub basis: Option<String>,
+    pub note: Option<String>,
+}
+
+/// A fee in one currency. `raw` is `None` when `unavailable` (nothing quotes that pair).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FeeQuote {
+    pub tokens: u64,
+    /// Raw units of `currency` (μDAI for DAI).
+    pub raw: Option<u64>,
+    #[serde(default)]
+    pub currency: String,
+    /// The endpoint whose floor this is (set on `minimum`).
+    pub gate: Option<String>,
+    pub gas_price: Option<f64>,
+    pub source: Option<String>,
+    pub via: Option<String>,
+    pub display: Option<f64>,
+    #[serde(default)]
+    pub unavailable: bool,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct EstimateDaiFees {
+    pub minimum: FeeQuote,
+    pub recommended: FeeQuote,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct EstimateFees {
+    pub currency: String,
+    /// The lowest fee the node accepts — bids below it are rejected.
+    pub minimum: FeeQuote,
+    /// Covers the pipeline's worst case (never below `minimum`). Escrow this.
+    pub recommended: FeeQuote,
+    /// DAI figures, present when `currency` is not DAI.
+    pub dai: Option<EstimateDaiFees>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EstimateTask {
+    pub id: String,
+    pub kind: String,
+    pub skill_id: Option<String>,
+    pub tool: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EstimateRoute {
+    /// `"direct"`, `"routed-skill"`, `"cascade"` or `"skill-job"`.
+    pub mode: String,
+    /// True when the plan comes from the deterministic router; the live model-planner may differ.
+    #[serde(default)]
+    pub predicted: bool,
+    pub reason: Option<String>,
+    pub skill_id: Option<String>,
+    pub tasks: Option<Vec<EstimateTask>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EstimateTokens {
+    pub prompt: TokenRange,
+    pub output: TokenRange,
+    pub skill_compute: TokenRange,
+    pub total: TokenRange,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutputCap {
+    #[serde(default)]
+    pub budget_cap_applies: bool,
+    pub tokens: Option<u64>,
+    pub note: Option<String>,
+}
+
+/// Reply from [`crate::DAIClient::estimate`] (`POST /api/estimate`).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EstimateResult {
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// `"job"` (POST /job) or `"chat"` (/v1, /openai/v1) — decides which minimum applies.
+    pub target: String,
+    pub model: String,
+    pub currency: String,
+    pub gas_price: f64,
+    pub route: EstimateRoute,
+    pub tokens: EstimateTokens,
+    pub calls: Vec<EstimateCall>,
+    pub breakdown: Vec<EstimateBreakdownItem>,
+    pub fees: EstimateFees,
+    pub output_cap: OutputCap,
+    pub warnings: Vec<String>,
+}
+
 /// Options for free-form chat (`POST /chat/ask`).
 #[derive(Debug, Clone, Default)]
 pub struct ChatOptions {

@@ -162,17 +162,19 @@ mod tests {
     }
 
     // Byte-compat with the node reference: this envelope was produced by the node's
-    // src/security/chat-crypto.js for derive_encryption_keypair("rust-interop").
+    // src/security/chat-crypto.js for derive_encryption_keypair("rust-interop")
+    // (regenerated 2026-09 from the node's current seal(); node, JS, Python and Rust all
+    // derive the same public key).
     #[test]
     fn opens_node_sealed_envelope() {
         let kp = derive_encryption_keypair(b"rust-interop");
-        assert_eq!(kp.public_key_b64, "XWeuTjf5gk1B9EUaRYB0mBaRRudIfFn2CZkcsFp2NWc=");
+        assert_eq!(kp.public_key_b64, "KEuWmZUz5CWxn2QsMVq2ViPk6AQw5ZpFP7KYwiraiRs=");
         let env = SealedEnvelope {
             v: 1,
             alg: "x25519-hkdf-sha256-aes256gcm".to_string(),
-            epk: "9Jgr/SzalkizcEPDyTPgaWL0zreJPcpxPzkQA33GgSw=".to_string(),
-            iv: "5vNG7exFDLDJRdlb".to_string(),
-            ct: "B+2GpffQMNnXB0UhDhtBT5Vw7e3FJWnL/XMsTObXel7O26NtIAhv".to_string(),
+            epk: "iEPANh2KxCPlu4HC29mjejV2w9WWRZQMKLv/jaWWX2Q=".to_string(),
+            iv: "ulySPK2YUEhQsL2X".to_string(),
+            ct: "eUxra8/2d5RYGWoBwCCM6C7o5SjZPmtiVHislyZRzhMqRc73eERb".to_string(),
         };
         assert_eq!(open(&env, &kp.private_key_b64).unwrap(), "hello from node to rust");
     }

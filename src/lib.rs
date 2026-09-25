@@ -252,7 +252,8 @@ impl DAIClient {
             return false;
         }
         let p = path.split('?').next().unwrap_or(path);
-        !(method == reqwest::Method::POST && p == "/gossip")
+        // /gossip and /api/estimate (read-only) may go to any node
+        !(method == reqwest::Method::POST && (p == "/gossip" || p == "/api/estimate"))
     }
 
     fn is_loopback(url: &str) -> bool {
@@ -661,6 +662,48 @@ impl DAIClient {
             body["requesterAddress"] = serde_json::Value::String(addr.to_owned());
         }
         self.send(self.req(reqwest::Method::POST, "/chat/ask").await?.json(&body))
+            .await
+    }
+
+    // ── Fee estimation ────────────────────────────────────────────────────────
+
+    /// Estimate what a job or chat request will cost — the `eth_estimateGas` of DAI.
+    ///
+    /// Send the same fields you would submit (prompt, attachments, a skill, MCP tools, a
+    /// dataset). The node sizes the whole pipeline — attachment text, skill and MCP output,
+    /// dataset rows, planner and synthesis calls — and returns the AI tokens it will use, the
+    /// minimum fee it accepts, and a recommended budget. Read-only: nothing runs or is paid.
+    ///
+    /// Sizes that only exist after running (what a skill fetches) come back as
+    /// [`TokenRange`]s bounded by the executor's own caps, each tagged `measured` /
+    /// `bounded` / `assumed` in [`EstimateResult::breakdown`].
+    ///
+    /// Needs a node newer than 0.4.36 (it adds `POST /api/estimate`); older nodes answer 404.
+    ///
+    /// ```no_run
+    /// # async fn run() -> poh_sdk::Result<()> {
+    /// # let dai = poh_sdk::DAIClient::new(poh_sdk::DAIClientOptions::new("http://127.0.0.1:3456"));
+    /// let est = dai.estimate(poh_sdk::EstimateRequest::new("Summarise this report")).await?;
+    /// let minimum = est.fees.minimum.raw;          // μDAI the node accepts, at minimum
+    /// let escrow  = est.fees.recommended.raw;      // μDAI to escrow (covers the worst case)
+    /// // run_compute takes DAI; estimate returns μDAI:
+    /// let budget_dai = escrow.unwrap_or(0) as f64 / 1e9;
+    /// # let _ = (minimum, budget_dai); Ok(()) }
+    /// ```
+    pub async fn estimate(&self, mut req: EstimateRequest) -> Result<EstimateResult> {
+        let has_body = req.prompt.as_deref().map_or(false, |p| !p.is_empty())
+            || req.messages.as_ref().map_or(false, |m| !m.is_empty())
+            || req.attachments.as_ref().map_or(false, |a| !a.is_empty());
+        let bare_skill_job = req.kind.as_deref() == Some("skill") && req.skill_id.is_some();
+        if !has_body && !bare_skill_job {
+            return Err(DAIError::InvalidArgument(
+                "estimate: prompt, messages or attachments required".into(),
+            ));
+        }
+        if req.requester_address.is_none() {
+            req.requester_address = self.opts.wallet_address.clone();
+        }
+        self.send(self.req(reqwest::Method::POST, "/api/estimate").await?.json(&req))
             .await
     }
 
