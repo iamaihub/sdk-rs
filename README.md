@@ -114,7 +114,7 @@ Or fire-and-poll manually:
 ```rust
 let job_ref = dai.submit_job("...", AskOptions::new(0.5).wallet("dai...").private_key(pem)).await?;
 let status  = dai.get_job_status(&job_ref.job_id).await?;   // lightweight status check
-let result  = dai.get_job_result(&job_ref.job_id).await?;   // full result once done
+let result  = dai.get_job_result(&job_ref.job_id).await?;   // full result once done; public jobs set reply_cipher
 let result  = dai.poll_job_result(&job_ref.job_id, Default::default()).await?; // poll until done
 ```
 

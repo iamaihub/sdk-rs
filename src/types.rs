@@ -600,6 +600,11 @@ pub struct AskJobProfile {
     pub nl_response: Option<String>,
     pub skill_id: Option<String>,
     pub tokens_used: Option<u32>,
+    /// Sealed reply (`profile.replyCipher`). Set on public jobs; `compute_output` is then null.
+    #[serde(default)]
+    pub reply_cipher: Option<serde_json::Value>,
+    #[serde(default)]
+    pub encrypted: Option<bool>,
 }
 
 /// Final result returned after a natural language job completes.
@@ -614,6 +619,10 @@ pub struct AskJobResult {
     pub nl_response: Option<String>,
     pub skill_id: Option<String>,
     pub tokens_used: Option<u32>,
+    /// True when the reply is sealed in `reply_cipher` and `output` is empty.
+    pub encrypted: bool,
+    /// `profile.replyCipher`. Open with the requester X25519 key.
+    pub reply_cipher: Option<serde_json::Value>,
     pub error: Option<String>,
 }
 
@@ -632,12 +641,17 @@ impl From<AskJobResultRaw> for AskJobResult {
                         .and_then(|v| v.as_str().map(str::to_owned))
                 })
             });
+        let reply_cipher = profile.and_then(|p| p.reply_cipher.clone());
+        let encrypted = reply_cipher.is_some() && output.is_none()
+            || profile.and_then(|p| p.encrypted).unwrap_or(false);
         Self {
             status:      r.status.unwrap_or_else(|| if r.error.is_some() { "error".into() } else { "done".into() }),
             output,
             nl_response: nl,
             skill_id:    profile.and_then(|p| p.skill_id.clone()),
             tokens_used: profile.and_then(|p| p.tokens_used),
+            encrypted,
+            reply_cipher,
             error:       r.error,
             job_id:      r.job_id,
         }
