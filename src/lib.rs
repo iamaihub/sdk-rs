@@ -15,7 +15,7 @@ pub use signing::{
 };
 #[cfg(feature = "chatcrypto")]
 pub use chatcrypto::{
-    derive_encryption_keypair, open, seal, EncryptionKeypair, SealedEnvelope,
+    derive_encryption_keypair, open, open_with, seal, seal_with, EncryptionKeypair, SealedEnvelope,
 };
 
 use reqwest::{Client, RequestBuilder};
@@ -888,6 +888,35 @@ impl DAIClient {
         self.send(self.req(reqwest::Method::POST, "/api/wallet/register-key").await?.json(&body)).await
     }
 
+    /// Register a signing key and, when present, the chat encryption public keys.
+    /// `encryption_public_key` is the raw X25519 point. `mlkem_public_key` is the
+    /// raw ML-KEM-768 encapsulation key. Either may be omitted.
+    pub async fn register_signing_key_with_chat(
+        &self,
+        address: &str,
+        signing_public_key: &str,
+        proof: &str,
+        rotation_proof: Option<&str>,
+        encryption_public_key: Option<&str>,
+        mlkem_public_key: Option<&str>,
+    ) -> Result<serde_json::Value> {
+        let mut body = serde_json::json!({
+            "address":          address,
+            "signingPublicKey": signing_public_key,
+            "proof":            proof,
+        });
+        if let Some(rp) = rotation_proof {
+            body["rotationProof"] = serde_json::Value::String(rp.to_string());
+        }
+        if let Some(k) = encryption_public_key {
+            body["encryptionPublicKey"] = serde_json::Value::String(k.to_string());
+        }
+        if let Some(k) = mlkem_public_key {
+            body["mlkemPublicKey"] = serde_json::Value::String(k.to_string());
+        }
+        self.send(self.req(reqwest::Method::POST, "/api/wallet/register-key").await?.json(&body)).await
+    }
+
     /// Register a [`KeyPair`] from [`generate_key_pair`].
     #[cfg(feature = "signing")]
     pub async fn register_key_pair(
@@ -897,12 +926,27 @@ impl DAIClient {
     ) -> Result<serde_json::Value> {
         let proof = crate::signing::create_signing_proof(&key_pair.address, &key_pair.signing_private_key)
             .map_err(|e| DAIError::InvalidArgument(e.to_string()))?;
-        self.register_signing_key(
-            &key_pair.address,
-            &key_pair.signing_public_key,
-            &proof,
-            rotation_proof,
-        ).await
+        #[cfg(feature = "chatcrypto")]
+        {
+            let derived = crate::chatcrypto::derive_encryption_keypair(key_pair.signing_private_key.as_bytes());
+            return self.register_signing_key_with_chat(
+                &key_pair.address,
+                &key_pair.signing_public_key,
+                &proof,
+                rotation_proof,
+                Some(&derived.public_key_b64),
+                Some(&derived.mlkem_public_key_b64),
+            ).await;
+        }
+        #[cfg(not(feature = "chatcrypto"))]
+        {
+            self.register_signing_key(
+                &key_pair.address,
+                &key_pair.signing_public_key,
+                &proof,
+                rotation_proof,
+            ).await
+        }
     }
 
     /// Fetch metadata about the miner node (gas price, model, queue length, reputation).

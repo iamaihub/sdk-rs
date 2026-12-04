@@ -22,12 +22,13 @@ rand          = { version = "0.8", optional = true }
 x25519-dalek  = { version = "2", optional = true, features = ["static_secrets"] }
 hkdf          = { version = "0.12", optional = true }
 aes-gcm       = { version = "0.10", optional = true }
+ml-kem        = { version = "0.3", optional = true }
 
 [features]
 default  = ["tokio"]
 tokio    = ["dep:tokio", "reqwest/http2"]
 signing  = ["dep:ed25519-dalek", "dep:sha2", "dep:base64", "dep:rand"]
-chatcrypto = ["dep:x25519-dalek", "dep:hkdf", "dep:aes-gcm", "dep:sha2", "dep:base64", "dep:rand"]
+chatcrypto = ["dep:x25519-dalek", "dep:hkdf", "dep:aes-gcm", "dep:sha2", "dep:base64", "dep:rand", "dep:ml-kem"]
 
 [dev-dependencies]
 tokio          = { version = "1", features = ["full"] }
