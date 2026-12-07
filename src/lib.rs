@@ -9,9 +9,10 @@ pub use error::{DAIError, Result};
 pub use types::*;
 #[cfg(feature = "signing")]
 pub use signing::{
-    generate_key_pair, derive_address_from_signing_key, sign_data, create_signing_proof,
-    create_rotation_proof, build_transfer, sign_transaction, compute_tx_hash,
-    generate_job_id, compute_job_payment_hash, sign_job_payment,
+    generate_key_pair, derive_address_from_signing_key, sign_data, sign_hybrid, HybridSignature,
+    create_signing_proof, create_rotation_proof, build_transfer, build_transfer_with_openapi,
+    sign_transaction, compute_tx_hash, normalize_openapi_instruction,
+    generate_job_id, compute_job_payment_hash, sign_job_payment, JobPayment,
 };
 #[cfg(feature = "chatcrypto")]
 pub use chatcrypto::{
@@ -541,10 +542,11 @@ impl DAIClient {
                 job_body["id"] = serde_json::Value::String(job_id.clone());
                 let miner_info = self.get_miner_info().await?;
                 let nonce_info = self.get_nonce(requester).await?;
-                let (tx_hash, signature) = crate::signing::sign_job_payment(
+                let payment = crate::signing::sign_job_payment(
                     &job_id, requester, &miner_info.miner_address, max_budget, nonce_info.nonce, private_key,
                 ).map_err(|e| DAIError::InvalidArgument(e.to_string()))?;
-                job_body["paymentTx"] = serde_json::json!({ "txHash": tx_hash, "signature": signature });
+                job_body["paymentTx"] = serde_json::to_value(&payment)
+                    .map_err(|e| DAIError::InvalidArgument(e.to_string()))?;
             }
             #[cfg(not(feature = "signing"))]
             {
@@ -591,7 +593,7 @@ impl DAIClient {
 
         let miner_info = self.get_miner_info().await?;
         let nonce_info = self.get_nonce(&opts.wallet_address).await?;
-        let (tx_hash, signature) = crate::signing::sign_job_payment(
+        let payment = crate::signing::sign_job_payment(
             &job_id, &opts.wallet_address, &miner_info.miner_address,
             max_budget, nonce_info.nonce, &opts.private_key_pem,
         ).map_err(|e| DAIError::InvalidArgument(e.to_string()))?;
@@ -618,7 +620,7 @@ impl DAIClient {
             "payload":          payload,
             "maxBudget":        max_budget,
             "requesterAddress": opts.wallet_address,
-            "paymentTx":        { "txHash": tx_hash, "signature": signature },
+            "paymentTx":        payment,
         });
         if opts.route == Some(false) {
             job_body["route"] = serde_json::Value::Bool(false);
@@ -971,6 +973,27 @@ impl DAIClient {
         let nonce_resp = self.get_nonce(from).await?;
         let next_nonce = nonce_resp.pending_nonce.unwrap_or(nonce_resp.nonce) + 1;
         let tx = signing::build_transfer(from, to, amount_dai, next_nonce, fee, memo)
+            .map_err(|e| DAIError::InvalidArgument(e.to_string()))?;
+        let signed = signing::sign_transaction(&tx, private_key_pem)
+            .map_err(|e| DAIError::InvalidArgument(e.to_string()))?;
+        self.submit_transaction(&signed).await
+    }
+
+    /// [`transfer`](Self::transfer) with an OpenAPI instruction for the receiving agent.
+    #[cfg(feature = "signing")]
+    pub async fn transfer_with_openapi(
+        &self,
+        from: &str,
+        to: &str,
+        amount_dai: f64,
+        private_key_pem: &str,
+        fee: i64,
+        memo: &str,
+        openapi: &serde_json::Value,
+    ) -> Result<TxSubmitResult> {
+        let nonce_resp = self.get_nonce(from).await?;
+        let next_nonce = nonce_resp.pending_nonce.unwrap_or(nonce_resp.nonce) + 1;
+        let tx = signing::build_transfer_with_openapi(from, to, amount_dai, next_nonce, fee, memo, openapi)
             .map_err(|e| DAIError::InvalidArgument(e.to_string()))?;
         let signed = signing::sign_transaction(&tx, private_key_pem)
             .map_err(|e| DAIError::InvalidArgument(e.to_string()))?;

@@ -730,6 +730,10 @@ pub struct DAITx {
     pub nonce: i64,
     pub timestamp: i64,
     pub memo: String,
+    /// OpenAPI 3 instruction. `None` leaves the historical hash unchanged.
+    /// `null` on the wire is the same as absent.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub openapi: Option<serde_json::Value>,
     /// Asset ticker (aiGEL, aiKGS, …). `None` for DAI — never serialized as "DAI".
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub currency: Option<String>,
@@ -739,6 +743,12 @@ pub struct DAITx {
     pub signature: Option<String>,
     #[serde(rename = "signingPublicKey", skip_serializing_if = "Option::is_none")]
     pub signing_public_key: Option<String>,
+    /// Raw ML-DSA-65 public key, base64 (1952 bytes). Present on hybrid spends.
+    #[serde(rename = "mldsaPublicKey", skip_serializing_if = "Option::is_none", default)]
+    pub mldsa_public_key: Option<String>,
+    /// Raw ML-DSA-65 signature, base64 (3309 bytes), over the same tx hash.
+    #[serde(rename = "mldsaSignature", skip_serializing_if = "Option::is_none", default)]
+    pub mldsa_signature: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

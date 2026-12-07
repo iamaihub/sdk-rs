@@ -670,9 +670,11 @@ async fn submit_transaction_posts_tx_and_returns_hash() {
     let tx = poh_sdk::DAITx {
         from: "daiA".into(), to: "daiB".into(),
         amount: 1_000_000_000, fee: 0, nonce: 1, timestamp: 1700000000000, memo: "".into(),
+        openapi: None,
         currency: None,
         tx_hash: Some("cafebabe".into()), signature: Some("sig".into()),
         signing_public_key: Some("pub".into()),
+        mldsa_public_key: None, mldsa_signature: None,
     };
     let r = client(&server.uri()).submit_transaction(&tx).await.unwrap();
     assert_eq!(r.tx_hash, "cafebabe");
