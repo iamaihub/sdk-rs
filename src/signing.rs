@@ -45,7 +45,7 @@ fn private_key_to_pem(key: &SigningKey) -> String {
     pem_encode(&der, "PRIVATE KEY")
 }
 
-fn public_key_to_pem(key: &ed25519_dalek::VerifyingKey) -> String {
+pub(crate) fn public_key_to_pem(key: &ed25519_dalek::VerifyingKey) -> String {
     let pub_bytes = key.to_bytes();
     let mut der = [0u8; 44];
     der[..12].copy_from_slice(&SPKI_PREFIX);
@@ -58,6 +58,13 @@ fn bytes_to_hex(bytes: &[u8]) -> String {
 }
 
 // ── Key generation ─────────────────────────────────────────────────────────
+
+/// SPKI PEM public key for a PKCS8 PEM private key.
+pub(crate) fn public_pem_from_private(private_key_pem: &str) -> Result<String, Box<dyn std::error::Error>> {
+    let signing_key = SigningKey::from_pkcs8_pem(private_key_pem)
+        .map_err(|e| format!("failed to decode PKCS8 PEM: {e}"))?;
+    Ok(public_key_to_pem(&signing_key.verifying_key()))
+}
 
 /// Derive the canonical dai address bound to an ed25519 SPKI PEM public key.
 pub fn derive_address_from_signing_key(signing_public_key: &str) -> String {
@@ -120,6 +127,83 @@ pub fn sign_hybrid(message: &str, private_key_pem: &str) -> Result<HybridSignatu
         mldsa_signature: B64.encode(sig_bytes),
         mldsa_public_key: B64.encode(pk_bytes),
     })
+}
+
+/// sha256 of the empty string. A channel open uses this receipt hash.
+pub const EMPTY_RECEIPT_HASH: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+fn json_escape(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// UTF-8 JSON the requester signs. `step_id` is not in these bytes.
+/// Stars 1 or 2 set penalty 5. Any other star sets penalty 0.
+pub fn feedback_sign_bytes(job_id: &str, miner_address: &str, requester_address: &str, stars: u8) -> (String, u8) {
+    let penalty = if stars == 1 || stars == 2 { 5 } else { 0 };
+    let bytes = format!(
+        r#"{{"jobId":"{}","minerAddress":"{}","requesterAddress":"{}","stars":{},"penalty":{}}}"#,
+        json_escape(job_id), json_escape(miner_address), json_escape(requester_address), stars, penalty,
+    );
+    (bytes, penalty)
+}
+
+/// Build a `channel-open` ledger transition.
+///
+/// There is no HTTP open route. The requester signs the SHA-256 hex of the
+/// canonical state JSON, not the JSON. Open is seq 0, spent 0, and the empty
+/// receipt hash.
+pub fn open_channel(
+    channel_id: &str,
+    cap: i64,
+    provider: &str,
+    requester: &str,
+    subject_kind: &str,
+    subject_id: &str,
+    expires: i64,
+    private_key_pem: &str,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    if channel_id.len() != 64 || !channel_id.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()) {
+        return Err("channelId must be 64 hex characters".into());
+    }
+    if cap < 1 { return Err("cap must be an integer".into()); }
+    if expires < 1 { return Err("expires must be an integer".into()); }
+    let addr = |s: &str| s.len() == 43 && s.starts_with("dai") && s[3..].chars().all(|c| c.is_ascii_hexdigit());
+    if !addr(provider) { return Err("provider is not a dai address".into()); }
+    if !addr(requester) { return Err("requester is not a dai address".into()); }
+    if provider == requester { return Err("provider and requester are the same".into()); }
+    if subject_kind.is_empty() || subject_id.is_empty() { return Err("subject is required".into()); }
+    let signing_key = SigningKey::from_pkcs8_pem(private_key_pem)
+        .map_err(|e| format!("failed to decode PKCS8 PEM: {e}"))?;
+    let public_pem = public_key_to_pem(&signing_key.verifying_key());
+    if derive_address_from_signing_key(&public_pem) != requester {
+        return Err("requester does not match the signing key".into());
+    }
+    let canonical = format!(
+        r#"{{"v":1,"channelId":"{}","seq":0,"cap":{},"spent":0,"receiptHash":"{}","provider":"{}","requester":"{}","subject":{{"kind":"{}","id":"{}"}},"expires":{}}}"#,
+        channel_id, cap, EMPTY_RECEIPT_HASH, provider, requester,
+        json_escape(subject_kind), json_escape(subject_id), expires,
+    );
+    let digest = bytes_to_hex(&Sha256::digest(canonical.as_bytes()));
+    let signed = sign_hybrid(&digest, private_key_pem)?;
+    let mut value = serde_json::from_str::<serde_json::Value>(&canonical)?;
+    let obj = value.as_object_mut().ok_or("state is not an object")?;
+    obj.insert("type".into(), serde_json::Value::String("channel-open".into()));
+    obj.insert("signingPublicKey".into(), serde_json::Value::String(public_pem));
+    obj.insert("signature".into(), serde_json::Value::String(signed.signature));
+    obj.insert("mldsaSignature".into(), serde_json::Value::String(signed.mldsa_signature));
+    obj.insert("mldsaPublicKey".into(), serde_json::Value::String(signed.mldsa_public_key));
+    Ok(value)
 }
 
 #[derive(Debug, Clone)]
@@ -557,6 +641,35 @@ pub fn sign_transaction(tx: &DAITx, private_key_pem: &str) -> Result<DAITx, Box<
 mod tests {
     use super::*;
     use ed25519_dalek::{pkcs8::DecodePublicKey, Verifier, VerifyingKey};
+
+    #[test]
+    fn open_channel_signs_the_state_hash() {
+        let kp = generate_key_pair().unwrap();
+        let provider = format!("dai{}", "ab".repeat(20));
+        let opened = open_channel(
+            &"cd".repeat(32), 1_000_000_000, &provider, &kp.address,
+            "program", "chess-1", 500, &kp.signing_private_key,
+        ).unwrap();
+        assert_eq!(opened["type"], "channel-open");
+        assert_eq!(opened["seq"], 0);
+        assert_eq!(opened["spent"], 0);
+        assert_eq!(opened["receiptHash"], EMPTY_RECEIPT_HASH);
+        let canonical = format!(
+            r#"{{"v":1,"channelId":"{}","seq":0,"cap":1000000000,"spent":0,"receiptHash":"{}","provider":"{}","requester":"{}","subject":{{"kind":"program","id":"chess-1"}},"expires":500}}"#,
+            "cd".repeat(32), EMPTY_RECEIPT_HASH, provider, kp.address,
+        );
+        let digest = bytes_to_hex(&Sha256::digest(canonical.as_bytes()));
+        let vk = VerifyingKey::from_public_key_pem(opened["signingPublicKey"].as_str().unwrap()).unwrap();
+        let sig_bytes = B64.decode(opened["signature"].as_str().unwrap()).unwrap();
+        let sig = ed25519_dalek::Signature::from_slice(&sig_bytes).unwrap();
+        vk.verify(digest.as_bytes(), &sig).unwrap();
+        assert!(vk.verify(canonical.as_bytes(), &sig).is_err());
+        let (low, penalty) = feedback_sign_bytes("j", "daiM", "daiR", 2);
+        assert_eq!(penalty, 5);
+        assert!(!low.contains("stepId"));
+        let (_, neutral) = feedback_sign_bytes("j", "daiM", "daiR", 3);
+        assert_eq!(neutral, 0);
+    }
 
     #[test]
     fn generate_key_pair_returns_valid_pem_strings() {

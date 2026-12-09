@@ -138,6 +138,8 @@ let result  = dai.poll_job_result(&job_ref.job_id, Default::default()).await?;
 println!("{:?}", result.output);
 ```
 
+`run_compute` also sends `exec`, `max_output_tokens`, `context_tokens`, and `program_id` when they are set. An omitted max output stops at 512. An explicit value goes up to 4096. The node appends `program_id` to the prompt so the cascade starts with program-launch. `open_channel` builds a `channel-open` transition and signs the SHA-256 hex of the canonical state. There is no HTTP open route. `create_dataset` posts a path that already exists on the node and does not upload the file. `submit_feedback` signs Ed25519 feedback. `step_id` stays outside those bytes. Stars 1 or 2 sign penalty 5.
+
 Before either of these will work, the wallet's signing key must be registered
 with the node once via `register_signing_key()` — the node has no way to
 verify a signature for a key it has never seen.
@@ -181,7 +183,7 @@ What comes back:
 | `fees.minimum` | The lowest fee the node accepts — bids below it are rejected (`/job` floors at a fixed amount, chat at the prompt alone) |
 | `fees.recommended` | Covers the pipeline's worst case, never below the minimum. Escrow this |
 | `route` | Which pipeline would run; `predicted: true` means it comes from the deterministic router — the live model-planner may choose differently |
-| `outputCap`, `warnings` | Whether the budget caps output, and anything unusual (images are not billed; job output is capped at 512 tokens) |
+| `outputCap`, `warnings` | Whether the budget caps output, and anything unusual (images are not billed; an omitted maxOutputTokens stops at 512, and an explicit value can go up to 4096) |
 
 Amounts are in raw units of the fee currency (**μDAI** for DAI; 1 DAI = 1e9 μDAI), so divide by
 1e9 for `runCompute`'s `budget`. For a non-DAI `currency` the price is quoted off the live P2P

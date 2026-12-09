@@ -243,9 +243,16 @@ pub struct EstimateRequest {
     /// Fee currency ticker; omit for DAI. Non-DAI fees are quoted off the live P2P book.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub currency: Option<String>,
-    /// Output tokens to reserve (1..4096, default 512). Jobs cap output at 512 regardless.
+    /// Output tokens to reserve. A positive integer up to 4096.
+    /// Omitted, generation stops at 512.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_output_tokens: Option<u32>,
+    /// Rejected when larger than the loaded per-slot context.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_tokens: Option<u32>,
+    /// Stored program id. The node appends it to the compute prompt.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub program_id: Option<String>,
     /// `Some(false)` skips skill/cascade routing, as on a job.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub route: Option<bool>,
@@ -283,6 +290,8 @@ impl EstimateRequest {
     pub fn dataset(mut self, id: impl Into<String>) -> Self { self.dataset = Some(id.into()); self }
     pub fn currency(mut self, c: impl Into<String>) -> Self { self.currency = Some(c.into()); self }
     pub fn max_output_tokens(mut self, n: u32) -> Self { self.max_output_tokens = Some(n); self }
+    pub fn context_tokens(mut self, n: u32) -> Self { self.context_tokens = Some(n); self }
+    pub fn program_id(mut self, id: impl Into<String>) -> Self { self.program_id = Some(id.into()); self }
     pub fn route(mut self, r: bool) -> Self { self.route = Some(r); self }
     pub fn model(mut self, m: impl Into<String>) -> Self { self.model = Some(m.into()); self }
     pub fn requester_address(mut self, a: impl Into<String>) -> Self { self.requester_address = Some(a.into()); self }
@@ -486,6 +495,22 @@ pub struct ChatResult {
     pub code: Option<String>,
 }
 
+/// Exec runner spec. The node runs it outside the JavaScript skill sandbox.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecSpec {
+    pub lang: String,
+    pub entry: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files: Option<Vec<serde_json::Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_digest: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub channel_id: Option<String>,
+}
+
 /// Options for submitting a paid compute job (user-specified model + dataset).
 #[derive(Debug, Clone)]
 pub struct ComputeOptions {
@@ -505,6 +530,13 @@ pub struct ComputeOptions {
     pub attachments: Option<Vec<ChatAttachment>>,
     /// When `Some(false)`, skip skill/task-cascade auto-routing on the miner.
     pub route: Option<bool>,
+    pub exec: Option<ExecSpec>,
+    /// A positive integer up to 4096. Omitted, generation stops at 512.
+    pub max_output_tokens: Option<u32>,
+    /// Rejected when larger than the loaded per-slot context.
+    pub context_tokens: Option<u32>,
+    /// Stored program id. The node appends it to the compute prompt.
+    pub program_id: Option<String>,
 }
 
 impl ComputeOptions {
@@ -524,6 +556,10 @@ impl ComputeOptions {
             history: None,
             attachments: None,
             route: None,
+            exec: None,
+            max_output_tokens: None,
+            context_tokens: None,
+            program_id: None,
         }
     }
 
@@ -539,6 +575,26 @@ impl ComputeOptions {
 
     pub fn route(mut self, route: bool) -> Self {
         self.route = Some(route);
+        self
+    }
+
+    pub fn exec(mut self, exec: ExecSpec) -> Self {
+        self.exec = Some(exec);
+        self
+    }
+
+    pub fn max_output_tokens(mut self, n: u32) -> Self {
+        self.max_output_tokens = Some(n);
+        self
+    }
+
+    pub fn context_tokens(mut self, n: u32) -> Self {
+        self.context_tokens = Some(n);
+        self
+    }
+
+    pub fn program_id(mut self, id: impl Into<String>) -> Self {
+        self.program_id = Some(id.into());
         self
     }
 }

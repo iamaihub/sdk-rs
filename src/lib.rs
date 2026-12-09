@@ -10,6 +10,7 @@ pub use types::*;
 #[cfg(feature = "signing")]
 pub use signing::{
     generate_key_pair, derive_address_from_signing_key, sign_data, sign_hybrid, HybridSignature,
+    open_channel, feedback_sign_bytes, EMPTY_RECEIPT_HASH,
     create_signing_proof, create_rotation_proof, build_transfer, build_transfer_with_openapi,
     sign_transaction, compute_tx_hash, normalize_openapi_instruction,
     generate_job_id, compute_job_payment_hash, sign_job_payment, JobPayment,
@@ -625,6 +626,19 @@ impl DAIClient {
         if opts.route == Some(false) {
             job_body["route"] = serde_json::Value::Bool(false);
         }
+        if let Some(exec) = &opts.exec {
+            job_body["exec"] = serde_json::to_value(exec)
+                .map_err(|e| DAIError::InvalidArgument(e.to_string()))?;
+        }
+        if let Some(n) = opts.max_output_tokens {
+            job_body["maxOutputTokens"] = serde_json::json!(n);
+        }
+        if let Some(n) = opts.context_tokens {
+            job_body["contextTokens"] = serde_json::json!(n);
+        }
+        if let Some(id) = &opts.program_id {
+            job_body["programId"] = serde_json::Value::String(id.clone());
+        }
 
         self.send(self.req(reqwest::Method::POST, "/job").await?.json(&job_body)).await
     }
@@ -707,6 +721,62 @@ impl DAIClient {
         }
         self.send(self.req(reqwest::Method::POST, "/api/estimate").await?.json(&req))
             .await
+    }
+
+    /// Register a file that is already on the node.
+    /// `path` is an absolute path on that machine. This method does not upload bytes.
+    /// `POST /api/datasets` is local to the node.
+    pub async fn create_dataset(&self, meta: serde_json::Value) -> Result<serde_json::Value> {
+        let path = meta.get("path").and_then(|v| v.as_str()).unwrap_or("");
+        let title = meta.get("title").and_then(|v| v.as_str()).unwrap_or("");
+        let sensitivity = meta.get("sensitivity").and_then(|v| v.as_str()).unwrap_or("");
+        if path.is_empty() || title.is_empty() || !matches!(sensitivity, "local" | "leased" | "public") {
+            return Err(DAIError::InvalidArgument(
+                "create_dataset: path, title, and sensitivity are required".into(),
+            ));
+        }
+        self.send(self.req(reqwest::Method::POST, "/api/datasets").await?.json(&meta)).await
+    }
+
+    /// Rate a completed job. `step_id` is not inside the signature bytes.
+    /// Stars 1 or 2 sign a penalty of 5. Any other star signs a penalty of 0.
+    #[cfg(feature = "signing")]
+    pub async fn submit_feedback(
+        &self,
+        job_id: &str,
+        stars: u8,
+        comment: Option<&str>,
+        step_id: Option<&str>,
+        miner_address: &str,
+        private_key_pem: &str,
+        requester_address: Option<&str>,
+    ) -> Result<serde_json::Value> {
+        if !(1..=5).contains(&stars) {
+            return Err(DAIError::InvalidArgument("submit_feedback: stars must be 1-5".into()));
+        }
+        let signing_public_key = crate::signing::public_pem_from_private(private_key_pem)
+            .map_err(|e| DAIError::InvalidArgument(e.to_string()))?;
+        let requester = match requester_address {
+            Some(a) if !a.is_empty() => a.to_string(),
+            _ => crate::signing::derive_address_from_signing_key(&signing_public_key),
+        };
+        let (bytes, penalty) = crate::signing::feedback_sign_bytes(job_id, miner_address, &requester, stars);
+        let signature = crate::signing::sign_data(&bytes, private_key_pem)
+            .map_err(|e| DAIError::InvalidArgument(e.to_string()))?;
+        let mut body = serde_json::json!({
+            "stars": stars,
+            "comment": comment.unwrap_or(""),
+            "requesterAddress": requester,
+            "minerAddress": miner_address,
+            "penalty": penalty,
+            "signature": signature,
+            "signingPublicKey": signing_public_key,
+        });
+        if let Some(step) = step_id {
+            if !step.is_empty() { body["stepId"] = serde_json::Value::String(step.to_string()); }
+        }
+        let path = format!("/api/jobs/{}/feedback", urlencoding::encode(job_id));
+        self.send(self.req(reqwest::Method::POST, &path).await?.json(&body)).await
     }
 
     /// List Hugging Face datasets installed on the miner.
