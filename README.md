@@ -357,6 +357,15 @@ match dai.get_balance("dai...").await {
 | `signing` | — | Ed25519 keypair generation, transaction building and signing |
 | `chatcrypto` | — | X25519/HKDF/AES-GCM chat envelope encryption (`derive_encryption_keypair`, `seal`, `open`) |
 
+
+## Spaces, programs, files, and Daipers
+
+A Daiper is a person who builds a decentralized AI-powered app on DAI (a DAI-app-er). The people in the app are DAI wallet addresses. The owner of a node is the admin of that node's space. A visitor is another address, and the owner sets what the visitor can do.
+
+This SDK sends `programId` on a compute job. The node appends that id to the prompt, and a named program starts the cascade at program-launch. A document program and a shared file open as a page (HTML, Markdown, text, or PDF). A program that runs stays on the owner's computer, and chat on that node can use what it exposes. When a job names a shared file, the node adds that file's text to the prompt, up to 6000 characters across the related files.
+
+The space is the first-person world on the device that runs the node. Public inventory travels with the person. The private chest stays at the owner's spawn. The miner docs sections are Daipers, Space, File sharing, and Programs.
+
 ## License
 
 MIT
